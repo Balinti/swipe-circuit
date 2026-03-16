@@ -1,0 +1,979 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Swipe Circuit - Free HTML5 Game</title>
+  <meta name="description" content="Play Swipe Circuit - Swipe directions to link neon circuits and build high combo multipliers in a cyberpunk grid.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a0a1a">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Swipe Circuit - Free HTML5 Game">
+  <meta property="og:description" content="Play Swipe Circuit - Tap to flip neon junctions and keep your signal alive in a cyberpunk circuit grid.">
+  <meta property="og:url" content="https://balinti.github.io/swipe-circuit/">
+  <meta property="og:image" content="https://balinti.github.io/swipe-circuit/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Swipe Circuit - Free HTML5 Game">
+  <meta name="twitter:description" content="Tap to flip neon junctions and keep your signal alive in a cyberpunk circuit grid.">
+  <meta name="twitter:image" content="https://balinti.github.io/swipe-circuit/og.png">
+
+  <!-- AdSense -->
+  <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #050510;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: flex-start;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      color: #cce0ff;
+      overflow-x: hidden;
+    }
+    #game-wrap {
+      position: relative;
+      width: 100%;
+      max-width: 420px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      touch-action: none;
+      cursor: pointer;
+      border-radius: 0 0 12px 12px;
+    }
+    #info-section {
+      max-width: 420px;
+      width: 100%;
+      padding: 18px 20px 30px;
+      text-align: center;
+    }
+    #info-section h2 {
+      font-size: 1.05rem;
+      color: #7ee8ff;
+      margin-bottom: 8px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    #info-section p {
+      font-size: 0.82rem;
+      color: #7090a0;
+      line-height: 1.55;
+      margin-bottom: 5px;
+    }
+    #info-section ul {
+      list-style: none;
+      font-size: 0.80rem;
+      color: #6080a0;
+      line-height: 1.7;
+    }
+    #info-section ul li::before { content: "◈ "; color: #3af; }
+  </style>
+</head>
+<body>
+
+<div id="game-wrap">
+  <canvas id="c"></canvas>
+</div>
+
+<div id="info-section" aria-label="How to play Swipe Circuit">
+  <h2>How to Play</h2>
+  <p>A neon signal races through a cyberpunk circuit grid. Tap or press Space to flip the next junction before your signal reaches it.</p>
+  <ul>
+    <li>Collect data sparks for points</li>
+    <li>Pass checkpoint gates to recharge your signal</li>
+    <li>Late flips score a CLUTCH bonus</li>
+    <li>Locked switches (rare) cannot be flipped — dodge them!</li>
+    <li>Double junctions appear as the circuit speeds up</li>
+    <li>If your charge drains to zero, circuit overload!</li>
+  </ul>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+// ─── Canvas Setup ────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('game-wrap');
+const HS_KEY = 'swipeCircuitHighScore';
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+let W, H;
+function resize() {
+  const rect = wrap.getBoundingClientRect();
+  W = rect.width;
+  H = Math.min(Math.round(W * (16/9)), window.innerHeight);
+  wrap.style.height = H + 'px';
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── State ───────────────────────────────────────────────────────────────────
+const STATE = { START: 0, PLAYING: 1, GAMEOVER: 2 };
+let state = STATE.START;
+let score = 0, highScore = parseInt(localStorage.getItem(HS_KEY)) || 0;
+let t = 0; // elapsed seconds
+let hue = 180;
+let charge = 1.0;
+let signalLane = 1; // 0,1,2
+let signalTweenFrom = 1, signalTweenTo = 1, signalTweenT = 0;
+let distSinceGate = 0;
+let shake = { dur: 0, mag: 0, dx: 0, dy: 0 };
+let particles = [];
+let nodes = [];
+let sparks = [];
+let nodeIdCounter = 0;
+let soundOn = true;
+
+// ─── Lane X positions ────────────────────────────────────────────────────────
+const LANES = [0.28, 0.50, 0.72];
+function laneX(l) { return W * LANES[l]; }
+function signalY() { return H * 0.70; }
+
+// ─── Difficulty ──────────────────────────────────────────────────────────────
+function scrollSpeed(tt) { return Math.min(220 + 6 * tt, 520); }
+function difficulty(tt) { return Math.min(tt / 45, 1); }
+function gapSize(d) { return 160 - 68 * d; }
+function pDead(tt) { return Math.min(Math.max(tt - 10, 0) / 40, 1) * 0.28; }
+function pDouble(tt) { return Math.min(Math.max(tt - 12, 0) / 35, 1) * 0.18; }
+function pLock(tt) { return Math.min(Math.max(tt - 45, 0) / 30, 1) * 0.08; }
+function gateDist(d) { return 1400 + (1900 - 1400) * d; }
+
+// ─── Node ─────────────────────────────────────────────────────────────────────
+// node: { id, y, lane, leftAlive, rightAlive, chosen(-1/0/1), passed, gate, locked, isDouble, doubleNode }
+function spawnNode(y, forcedGate) {
+  const d = difficulty(t);
+  const tt = t;
+  const isGate = forcedGate === true;
+  const isLocked = !isGate && Math.random() < pLock(tt);
+  const dead = Math.random() < pDead(tt);
+  const leftAlive = dead ? (Math.random() < 0.5) : true;
+  const rightAlive = dead ? !leftAlive : true;
+  // if locked, both alive (no trick, signal must be on center approaching)
+  const curLane = topNodeLane();
+  // pick branch from current lane
+  let lA = leftAlive, rA = rightAlive;
+  if (isLocked) { lA = true; rA = true; }
+
+  const isDouble = !isGate && !isLocked && Math.random() < pDouble(tt);
+  const node = {
+    id: nodeIdCounter++,
+    y, lane: curLane,
+    leftAlive: lA, rightAlive: rA,
+    chosen: -1, passed: false,
+    gate: isGate, locked: isLocked,
+    isDouble,
+    doubleNode: null,
+    hue: hue + Math.random() * 40 - 20,
+  };
+  if (isDouble) {
+    const dy = gapSize(d) * 0.55;
+    const dn = {
+      id: nodeIdCounter++,
+      y: y - dy, lane: curLane,
+      leftAlive: lA, rightAlive: rA,
+      chosen: -1, passed: false,
+      gate: false, locked: false,
+      isDouble: false, doubleNode: null,
+      hue: node.hue + 15,
+    };
+    node.doubleNode = dn;
+    nodes.push(dn);
+  }
+  nodes.push(node);
+  return node;
+}
+
+function topNodeLane() {
+  if (nodes.length === 0) return signalLane;
+  // find the topmost (smallest y) node that's not passed
+  let topY = Infinity, lane = signalLane;
+  for (let n of nodes) {
+    if (!n.passed && n.y < topY) { topY = n.y; lane = n.lane; }
+  }
+  return lane;
+}
+
+function initNodes() {
+  nodes = [];
+  // seed nodes above the signal, evenly spaced
+  const d = difficulty(0);
+  const gap = gapSize(d);
+  const sy = signalY();
+  for (let i = 1; i <= 8; i++) {
+    const y = sy - gap * i;
+    spawnNode(y, false);
+  }
+  // make first node a gate
+  if (nodes.length > 0) {
+    const gateIdx = nodes.reduce((bi, n, i, a) => n.y > a[bi].y ? i : bi, 0);
+    nodes[gateIdx].gate = true;
+    nodes[gateIdx].locked = false;
+  }
+}
+
+// ─── Next Junction ────────────────────────────────────────────────────────────
+function nextJunction() {
+  // largest y still above signal and not passed
+  let best = null;
+  const sy = signalY();
+  for (let n of nodes) {
+    if (n.passed) continue;
+    if (n.y >= sy) continue; // already passed signal level
+    if (best === null || n.y > best.y) best = n;
+  }
+  return best;
+}
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+function handleInput() {
+  if (state === STATE.START) {
+    startGame();
+    return;
+  }
+  if (state === STATE.GAMEOVER) {
+    startGame();
+    return;
+  }
+  if (state !== STATE.PLAYING) return;
+
+  const nj = nextJunction();
+  if (!nj) return;
+  if (nj.locked) {
+    // locked — show error VFX
+    spawnPulse(laneX(nj.lane), nj.y, '#ff3040', 10);
+    startShake(0.08, 3);
+    return;
+  }
+
+  // flip: determine which branch the signal can go
+  // current lane of signal
+  const curLane = Math.round(signalTweenTo);
+  // flip means choose the "other" available branch
+  // if both alive, flip toggles between left/right preference
+  // we encode: chosen = 0 means go left of junction lane (lane-1), 1 means right (+1)
+  // junction lane matches current signal lane? If not, signal goes straight if straight is alive
+  // Simple: tap flips from default (straight) to alternate
+  if (nj.chosen === -1) {
+    // set chosen = 1 (flip) — signal will go to branch
+    nj.chosen = 1; // flip marker
+  } else {
+    nj.chosen = (nj.chosen === 1) ? 0 : 1;
+  }
+  spawnPulse(laneX(nj.lane), nj.y, `hsl(${hue+60},100%,70%)`, 8);
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  // check gameover button hits
+  if (state === STATE.GAMEOVER) {
+    const bx = W / 2, by = H * 0.72;
+    const mx = e.offsetX, my = e.offsetY;
+    // share button
+    if (mx > bx - 95 && mx < bx - 5 && my > by - 20 && my < by + 20) { doShare(); return; }
+    // sound button
+    if (mx > bx + 5 && mx < bx + 95 && my > by - 20 && my < by + 20) { soundOn = !soundOn; return; }
+  }
+  handleInput();
+});
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'Enter') {
+    e.preventDefault();
+    handleInput();
+  }
+});
+
+// ─── Game Flow ────────────────────────────────────────────────────────────────
+function startGame() {
+  state = STATE.PLAYING;
+  score = 0; t = 0;
+  charge = 1.0;
+  signalLane = 1;
+  signalTweenFrom = 1; signalTweenTo = 1; signalTweenT = 1;
+  distSinceGate = 0;
+  particles = []; sparks = [];
+  nodes = [];
+  nodeIdCounter = 0;
+  initNodes();
+}
+
+function crash() {
+  state = STATE.GAMEOVER;
+  if (score > highScore) {
+    highScore = Math.floor(score);
+    localStorage.setItem(HS_KEY, highScore);
+  }
+  startShake(0.35, 14);
+  // crash burst
+  const sx = laneX(signalLane), sy = signalY();
+  for (let i = 0; i < 70; i++) {
+    const spd = 80 + Math.random() * 440;
+    const ang = Math.random() * Math.PI * 2;
+    particles.push({
+      x: sx, y: sy,
+      vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      life: 0.6 + Math.random() * 0.5,
+      maxLife: 0.6 + Math.random() * 0.5,
+      r: 1.2 + Math.random() * 1.8,
+      hue: hue + Math.random() * 60 - 30,
+      drag: 0.88,
+      shockwave: false,
+    });
+  }
+  // shockwave ring
+  particles.push({ x: sx, y: sy, r: 2, vr: 900, life: 0.35, maxLife: 0.35, shockwave: true, hue });
+}
+
+// ─── Share ────────────────────────────────────────────────────────────────────
+function doShare() {
+  const url = `https://balinti.github.io/swipe-circuit/?ref=share&score=${Math.floor(score)}`;
+  const text = `I scored ${Math.floor(score)} in Swipe Circuit! Can you beat me? 🔌⚡`;
+  if (navigator.share) {
+    navigator.share({ title: 'Swipe Circuit', text, url }).catch(() => {});
+  } else {
+    navigator.clipboard.writeText(text + '\n' + url).catch(() => {});
+    shareToast = 1.5;
+  }
+}
+
+let shareToast = 0;
+
+// ─── Particles ───────────────────────────────────────────────────────────────
+function spawnPickup(x, y) {
+  for (let i = 0; i < 14; i++) {
+    const spd = 60 + Math.random() * 160;
+    const ang = Math.random() * Math.PI * 2;
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      life: 0.35 + Math.random() * 0.20,
+      maxLife: 0.35 + Math.random() * 0.20,
+      r: 1.2 + Math.random() * 1.2,
+      hue: hue + 40, drag: 0.90, shockwave: false,
+    });
+  }
+}
+function spawnClutch(x, y) {
+  for (let i = 0; i < 8; i++) {
+    const spd = 40 + Math.random() * 100;
+    const ang = Math.random() * Math.PI * 2;
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      life: 0.25 + Math.random() * 0.15,
+      maxLife: 0.25 + Math.random() * 0.15,
+      r: 1.0 + Math.random() * 1.0,
+      hue: hue + 80, drag: 0.88, shockwave: false,
+    });
+  }
+}
+function spawnPulse(x, y, col, n) {
+  for (let i = 0; i < n; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 30 + Math.random() * 60;
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      life: 0.18 + Math.random() * 0.12,
+      maxLife: 0.18 + Math.random() * 0.12,
+      r: 1.5 + Math.random() * 1.0,
+      hue: null, col, drag: 0.85, shockwave: false,
+    });
+  }
+}
+
+// ─── Shake ────────────────────────────────────────────────────────────────────
+function startShake(dur, mag) {
+  shake.dur = dur; shake.mag = mag;
+}
+
+// ─── Data Sparks ─────────────────────────────────────────────────────────────
+function spawnSparks() {
+  // random sparks on the circuit lines
+  const lane = Math.floor(Math.random() * 3);
+  const sy = signalY();
+  sparks.push({
+    x: laneX(lane) + (Math.random() - 0.5) * 20,
+    y: -30,
+    lane,
+    collected: false,
+    hue: hue + Math.random() * 60,
+  });
+}
+let sparkSpawnTimer = 0;
+
+// ─── Background ──────────────────────────────────────────────────────────────
+let bgPulse = 0;
+function triggerBgPulse() { bgPulse = 1.0; }
+
+// ─── Labels (CLUTCH, GATE etc) ────────────────────────────────────────────────
+let labels = [];
+function addLabel(text, x, y, col) {
+  labels.push({ text, x, y, life: 1.0, maxLife: 1.0, col });
+}
+
+// ─── Main Update ─────────────────────────────────────────────────────────────
+let lastTime = 0;
+function update(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  if (state !== STATE.PLAYING) return;
+
+  t += dt;
+  hue = (hue + dt * 25) % 360;
+
+  const spd = scrollSpeed(t);
+  const d = difficulty(t);
+
+  // score
+  score += spd * dt * 0.10;
+
+  // charge
+  const drainRate = 0.045 + 0.020 * d;
+  charge -= dt * drainRate;
+  if (charge <= 0) { charge = 0; crash(); return; }
+
+  // gate distance
+  distSinceGate += spd * dt;
+  let pendingGate = false;
+  if (distSinceGate >= gateDist(d)) {
+    pendingGate = true;
+    distSinceGate = 0;
+  }
+
+  // scroll nodes down
+  const scroll = spd * dt;
+  for (let n of nodes) n.y += scroll;
+
+  // check node resolution
+  const sy = signalY();
+  for (let n of nodes) {
+    if (n.passed) continue;
+    if (n.y >= sy) {
+      // reached
+      n.passed = true;
+      const chosen = n.chosen;
+      // determine outcome lane
+      let nextLane = signalTweenTo;
+
+      if (n.gate) {
+        // gate always passes
+        charge = 1.0;
+        score += 120;
+        triggerBgPulse();
+        spawnPickup(laneX(signalTweenTo), sy);
+        addLabel('GATE +120', laneX(signalTweenTo), sy - 30, `hsl(${hue},100%,70%)`);
+      } else if (n.locked) {
+        // locked — signal stays lane, if not matching, check alive
+        // pass through automatically
+      } else {
+        // resolve branch
+        // chosen == 1 means "flip from default"
+        // default: stay same lane (or nearest alive)
+        const clane = signalTweenTo;
+        let branchLane;
+        if (chosen === 1) {
+          // go to different lane
+          branchLane = clane < 2 ? clane + 1 : clane - 1;
+        } else {
+          branchLane = clane; // stay
+        }
+        // clamp
+        branchLane = Math.max(0, Math.min(2, branchLane));
+
+        // check if that branch is alive
+        const branchAlive = (branchLane <= clane) ? n.leftAlive : n.rightAlive;
+        const straightAlive = n.leftAlive || n.rightAlive; // at least one
+
+        let alive;
+        if (n.leftAlive && n.rightAlive) {
+          alive = true; nextLane = branchLane;
+        } else if (!n.leftAlive && !n.rightAlive) {
+          alive = false;
+        } else {
+          // one alive
+          const surviveLane = n.leftAlive ? Math.max(0, clane - 1) : Math.min(2, clane + 1);
+          alive = (branchLane === surviveLane) || (clane === surviveLane);
+          if (alive) nextLane = surviveLane;
+        }
+
+        if (!alive) {
+          crash(); return;
+        }
+
+        // check clutch (node was very close when flipped)
+        const closeDist = Math.abs(n.y - (sy + scroll)); // how close it was last frame
+        if (chosen === 1 && closeDist < 22) {
+          score += 35;
+          spawnClutch(laneX(signalTweenTo), sy);
+          addLabel('CLUTCH! +35', laneX(signalTweenTo), sy - 50, `hsl(${hue+90},100%,70%)`);
+          startShake(0.12, 4);
+        }
+
+        // spark pickup if near spark
+        // (handled below)
+        score += 50;
+        spawnPickup(laneX(nextLane), sy);
+        addLabel('+50', laneX(nextLane), sy - 20, `hsl(${hue+40},100%,70%)`);
+      }
+
+      // tween signal lane
+      if (nextLane !== signalTweenTo) {
+        signalTweenFrom = signalTweenTo;
+        signalTweenTo = nextLane;
+        signalTweenT = 0;
+      }
+    }
+  }
+
+  // lane tween
+  if (signalTweenT < 1) {
+    signalTweenT = Math.min(signalTweenT + dt / 0.12, 1);
+  }
+  signalLane = signalTweenFrom + (signalTweenTo - signalTweenFrom) * easeOut(signalTweenT);
+
+  // remove far-down nodes
+  nodes = nodes.filter(n => n.y < H + 100);
+
+  // spawn new nodes
+  const topNodes = nodes.filter(n => !n.passed);
+  let topY = topNodes.length > 0 ? Math.min(...topNodes.map(n => n.y)) : sy;
+  while (topY > -H * 0.5) {
+    const gap = gapSize(d);
+    const newY = topY - gap;
+    spawnNode(newY, pendingGate);
+    pendingGate = false;
+    topY = newY;
+  }
+
+  // sparks scroll & collect
+  for (let s of sparks) {
+    s.y += scroll;
+    if (!s.collected && Math.abs(s.x - laneX(signalLane)) < 28 && Math.abs(s.y - sy) < 28) {
+      s.collected = true;
+      score += 50;
+      spawnPickup(s.x, s.y);
+    }
+  }
+  sparks = sparks.filter(s => s.y < H + 50 && !s.collected);
+  sparkSpawnTimer -= dt;
+  if (sparkSpawnTimer <= 0) {
+    spawnSparks();
+    sparkSpawnTimer = 0.8 + Math.random() * 0.6;
+  }
+
+  // particles
+  for (let p of particles) {
+    if (p.shockwave) {
+      p.r += p.vr * dt;
+      p.life -= dt;
+    } else {
+      p.vx *= Math.pow(p.drag, dt * 60);
+      p.vy *= Math.pow(p.drag, dt * 60);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+    }
+  }
+  particles = particles.filter(p => p.life > 0);
+
+  // labels
+  for (let l of labels) { l.y -= dt * 40; l.life -= dt; }
+  labels = labels.filter(l => l.life > 0);
+
+  // shake
+  if (shake.dur > 0) {
+    shake.dur -= dt;
+    const f = shake.dur / (shake.dur + 0.001) * shake.mag;
+    shake.dx = (Math.random() * 2 - 1) * f;
+    shake.dy = (Math.random() * 2 - 1) * f;
+  } else { shake.dx = 0; shake.dy = 0; }
+
+  // bg pulse
+  bgPulse = Math.max(0, bgPulse - dt * 3);
+
+  // share toast
+  shareToast = Math.max(0, shareToast - dt);
+}
+
+function easeOut(t) { return 1 - (1 - t) * (1 - t); }
+
+// ─── Draw ─────────────────────────────────────────────────────────────────────
+function draw() {
+  ctx.save();
+  ctx.translate(shake.dx, shake.dy);
+
+  // background
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, `hsl(${hue+200},40%,4%)`);
+  grad.addColorStop(1, `hsl(${hue+180},50%,7%)`);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // bg pulse overlay
+  if (bgPulse > 0) {
+    ctx.fillStyle = `hsla(${hue},100%,60%,${bgPulse * 0.08})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // grid lines (subtle)
+  ctx.strokeStyle = `hsla(${hue+180},60%,30%,0.08)`;
+  ctx.lineWidth = 1;
+  for (let y = (Date.now() * 0.02) % 40; y < H; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  if (state === STATE.START) {
+    drawStart();
+  } else if (state === STATE.PLAYING || state === STATE.GAMEOVER) {
+    drawGame();
+    if (state === STATE.GAMEOVER) drawGameOver();
+  }
+
+  // particles (always)
+  for (let p of particles) {
+    const a = p.life / p.maxLife;
+    if (p.shockwave) {
+      ctx.strokeStyle = `hsla(${p.hue},100%,70%,${a * 0.7})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const col = p.col || `hsl(${p.hue},100%,70%)`;
+      ctx.globalAlpha = a;
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  // share toast
+  if (shareToast > 0) {
+    ctx.globalAlpha = Math.min(shareToast, 0.3) / 0.3;
+    ctx.fillStyle = `hsl(${hue},100%,60%)`;
+    ctx.font = 'bold 14px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('Link copied!', W / 2, H * 0.5);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.restore();
+}
+
+function drawStart() {
+  ctx.textAlign = 'center';
+  // title
+  ctx.font = `bold ${Math.round(W * 0.115)}px 'Courier New', monospace`;
+  drawNeonText('SWIPE', W / 2, H * 0.30, hue);
+  drawNeonText('CIRCUIT', W / 2, H * 0.38, hue + 30);
+
+  ctx.font = `${Math.round(W * 0.055)}px system-ui`;
+  ctx.fillStyle = `hsla(${hue+60},80%,75%,0.9)`;
+  ctx.fillText('Tap to Start', W / 2, H * 0.52);
+
+  ctx.font = `${Math.round(W * 0.038)}px system-ui`;
+  ctx.fillStyle = `hsla(${hue},60%,60%,0.6)`;
+  ctx.fillText('Tap to flip the next junction', W / 2, H * 0.58);
+
+  if (highScore > 0) {
+    ctx.font = `${Math.round(W * 0.038)}px system-ui`;
+    ctx.fillStyle = `hsla(${hue+90},80%,65%,0.7)`;
+    ctx.fillText(`Best: ${highScore}`, W / 2, H * 0.64);
+  }
+
+  // animated lanes
+  drawLanes(H * 0.65);
+}
+
+function drawGame() {
+  // lanes
+  drawLanes(0);
+
+  // nodes
+  for (let n of nodes) {
+    if (n.y < -40 || n.y > H + 40) continue;
+    drawNode(n);
+  }
+
+  // sparks
+  for (let s of sparks) {
+    const a = 0.7 + Math.sin(Date.now() * 0.005 + s.x) * 0.3;
+    ctx.globalAlpha = a;
+    ctx.fillStyle = `hsl(${s.hue},100%,70%)`;
+    ctx.shadowColor = `hsl(${s.hue},100%,70%)`;
+    ctx.shadowBlur = 8;
+    // diamond shape
+    ctx.save();
+    ctx.translate(s.x, s.y);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-5, -5, 10, 10);
+    ctx.restore();
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
+  }
+
+  // signal
+  const sx = laneX(signalLane), sy = signalY();
+  // glow trail
+  for (let i = 3; i >= 0; i--) {
+    ctx.globalAlpha = 0.08 * (4 - i);
+    ctx.fillStyle = `hsl(${hue},100%,70%)`;
+    ctx.beginPath();
+    ctx.arc(sx, sy + i * 7, 10 + i * 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // signal dot
+  ctx.shadowColor = `hsl(${hue},100%,70%)`;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = `hsl(${hue},100%,85%)`;
+  ctx.beginPath();
+  ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // charge bar
+  drawChargeBar();
+
+  // score
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.round(W * 0.065)}px 'Courier New', monospace`;
+  ctx.fillStyle = '#fff';
+  ctx.globalAlpha = 0.9;
+  ctx.fillText(Math.floor(score), W / 2, H * 0.07);
+  ctx.globalAlpha = 1;
+
+  // labels
+  ctx.textAlign = 'center';
+  for (let l of labels) {
+    const a = Math.min(l.life / l.maxLife * 2, 1);
+    ctx.globalAlpha = a;
+    ctx.font = `bold ${Math.round(W * 0.045)}px system-ui`;
+    ctx.fillStyle = l.col;
+    ctx.fillText(l.text, l.x, l.y);
+    ctx.globalAlpha = 1;
+  }
+
+  // next junction indicator
+  const nj = nextJunction();
+  if (nj && !nj.locked) {
+    const dist = signalY() - nj.y;
+    if (dist < 120) {
+      const a = Math.max(0, 1 - dist / 120) * 0.6;
+      ctx.globalAlpha = a;
+      ctx.font = `${Math.round(W * 0.032)}px system-ui`;
+      ctx.fillStyle = `hsl(${hue+60},100%,80%)`;
+      ctx.textAlign = 'center';
+      ctx.fillText('TAP!', W / 2, H * 0.84);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawLanes(startY) {
+  // Under-stroke (blur/glow)
+  ctx.shadowColor = `hsl(${hue},100%,60%)`;
+  ctx.shadowBlur = 10;
+  ctx.strokeStyle = `hsla(${hue},80%,40%,0.25)`;
+  ctx.lineWidth = 3;
+  for (let l = 0; l < 3; l++) {
+    ctx.beginPath();
+    ctx.moveTo(laneX(l), startY);
+    ctx.lineTo(laneX(l), H);
+    ctx.stroke();
+  }
+  // Crisp top
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = `hsla(${hue},60%,35%,0.4)`;
+  ctx.lineWidth = 1;
+  for (let l = 0; l < 3; l++) {
+    ctx.beginPath();
+    ctx.moveTo(laneX(l), startY);
+    ctx.lineTo(laneX(l), H);
+    ctx.stroke();
+  }
+}
+
+function drawNode(n) {
+  const x = laneX(n.lane), y = n.y;
+  const nh = n.hue;
+
+  if (n.gate) {
+    // gate: horizontal bar
+    ctx.shadowColor = `hsl(${nh},100%,65%)`;
+    ctx.shadowBlur = 12;
+    ctx.strokeStyle = `hsl(${nh},100%,65%)`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x - 32, y);
+    ctx.lineTo(x + 32, y);
+    ctx.stroke();
+    // arrows
+    ctx.fillStyle = `hsl(${nh},100%,75%)`;
+    ctx.font = `bold ${Math.round(W * 0.038)}px system-ui`;
+    ctx.textAlign = 'center';
+    ctx.fillText('⬆ GATE', x, y - 10);
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  if (n.locked) {
+    // locked: red X
+    ctx.shadowColor = '#ff2040';
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = '#ff2040';
+    ctx.lineWidth = 2.5;
+    const r = 14;
+    ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke();
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  // junction: show branches
+  const flipped = n.chosen === 1;
+  const lineLen = 28;
+  ctx.shadowColor = `hsl(${nh},100%,65%)`;
+  ctx.shadowBlur = 8;
+  ctx.lineWidth = 2;
+
+  // left branch
+  const leftCol = n.leftAlive ? `hsl(${nh},90%,60%)` : `hsl(0,70%,40%)`;
+  ctx.strokeStyle = leftCol;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x - lineLen, y - 16);
+  ctx.stroke();
+
+  // right branch
+  const rightCol = n.rightAlive ? `hsl(${nh+30},90%,60%)` : `hsl(0,70%,40%)`;
+  ctx.strokeStyle = rightCol;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + lineLen, y - 16);
+  ctx.stroke();
+
+  // center node dot
+  ctx.fillStyle = flipped ? `hsl(${nh+60},100%,75%)` : `hsl(${nh},80%,55%)`;
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // double indicator
+  if (n.isDouble) {
+    ctx.strokeStyle = `hsla(${nh+90},100%,65%,0.5)`;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath(); ctx.arc(x, y, 12, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.shadowBlur = 0;
+}
+
+function drawChargeBar() {
+  const bw = W * 0.60, bh = 6;
+  const bx = (W - bw) / 2, by = 18;
+  // bg
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw, bh, 3);
+  ctx.fill();
+  // fill
+  const col = charge > 0.4 ? `hsl(${hue+120},100%,55%)` : charge > 0.2 ? '#ffaa00' : '#ff2040';
+  ctx.shadowColor = col;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, bw * charge, bh, 3);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawGameOver() {
+  // overlay
+  ctx.fillStyle = 'rgba(2,2,18,0.75)';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.textAlign = 'center';
+  ctx.font = `bold ${Math.round(W * 0.10)}px 'Courier New', monospace`;
+  drawNeonText('OVERLOAD', W / 2, H * 0.28, 0);
+
+  ctx.font = `bold ${Math.round(W * 0.065)}px system-ui`;
+  ctx.fillStyle = '#fff';
+  ctx.fillText(`Score: ${Math.floor(score)}`, W / 2, H * 0.42);
+
+  ctx.font = `${Math.round(W * 0.045)}px system-ui`;
+  ctx.fillStyle = `hsl(${hue+60},80%,65%)`;
+  ctx.fillText(`Best: ${highScore}`, W / 2, H * 0.50);
+
+  ctx.font = `${Math.round(W * 0.048)}px system-ui`;
+  ctx.fillStyle = `hsla(${hue+30},80%,70%,0.85)`;
+  ctx.fillText('Tap to Retry', W / 2, H * 0.60);
+
+  // buttons
+  const bx = W / 2, by = H * 0.72;
+  drawBtn(bx - 50, by, 85, 38, `hsl(${hue+40},80%,35%)`, `hsl(${hue+40},100%,70%)`, 'Share');
+  drawBtn(bx + 50, by, 85, 38, soundOn ? `hsl(${hue+160},60%,30%)` : 'rgba(40,40,60,0.7)', `hsl(${hue+160},80%,65%)`, soundOn ? 'SFX ON' : 'SFX OFF');
+}
+
+function drawBtn(cx, cy, w, h, fill, stroke, label) {
+  ctx.fillStyle = fill;
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(cx - w/2, cy - h/2, w, h, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = stroke;
+  ctx.font = `bold ${Math.round(W * 0.035)}px system-ui`;
+  ctx.textAlign = 'center';
+  ctx.fillText(label, cx, cy + 5);
+}
+
+function drawNeonText(txt, x, y, h) {
+  ctx.fillStyle = `hsl(${h},100%,90%)`;
+  ctx.shadowColor = `hsl(${h},100%,60%)`;
+  ctx.shadowBlur = 20;
+  ctx.fillText(txt, x, y);
+  ctx.shadowBlur = 8;
+  ctx.fillText(txt, x, y);
+  ctx.shadowBlur = 0;
+}
+
+// ─── Loop ─────────────────────────────────────────────────────────────────────
+function loop(now) {
+  update(now);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(t => { lastTime = t; requestAnimationFrame(loop); });
+
+// prevent space scroll
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') e.preventDefault();
+}, { passive: false });
+
+})();
+</script>
+
+</body>
+</html>
